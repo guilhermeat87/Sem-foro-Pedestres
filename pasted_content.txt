@@ -1,0 +1,168 @@
+from dataclasses import dataclass
+from typing import List, Dict, Tuple
+import math
+
+CRITICO_PVER = 4750.0  # (pedestres/hora) x segundo :contentReference[oaicite:6]{index=6}
+
+# Tabela t de Student (bicaudal) conforme Tabela A2.1 do PDF (graus de liberdade 7..30 + infinito)
+# Valores: t_{gl, α/2}
+T_TABELA = {
+    0.05: {  # α = 5% (α/2=2,5%)
+        7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179,
+        13: 2.160, 14: 2.145, 15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101,
+        19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064,
+        25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
+        "inf": 1.960,
+    },
+    0.10: {  # α = 10%
+        7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812, 11: 1.796, 12: 1.782,
+        13: 1.771, 14: 1.761, 15: 1.753, 16: 1.746, 17: 1.740, 18: 1.734,
+        19: 1.729, 20: 1.725, 21: 1.721, 22: 1.717, 23: 1.714, 24: 1.711,
+        25: 1.708, 26: 1.706, 27: 1.703, 28: 1.701, 29: 1.699, 30: 1.697,
+        "inf": 1.645,
+    }
+}
+
+def t_critico(gl: int, alpha: float = 0.05) -> float:
+    """
+    Retorna t_{gl, alpha/2} usando Tabela A2.1.
+    - Se gl >= 30, usa aproximação 'inf' (1.960 para alpha=5%) conforme tabela. :contentReference[oaicite:7]{index=7}
+    - Se gl < 7 (não mostrado na página do PDF que temos), faz aproximação conservadora usando o valor de gl=7.
+    """
+    if alpha not in T_TABELA:
+        raise ValueError("Alpha suportado apenas 0.05 ou 0.10 (conforme tabela do PDF).")
+
+    tab = T_TABELA[alpha]
+    if gl >= 30:
+        return tab["inf"]
+    if gl <= 7:
+        return tab[7]
+    return tab.get(gl, tab["inf"])
+
+@dataclass
+class ResultadoSemaforoPedestres:
+    periodo_critico: str
+    N: int
+    n_amostra: int
+    tme: float
+    desvio_padrao: float
+    erro_e0: float
+    tme_ic: Tuple[float, float]
+    pver: float
+    pver_ic: Tuple[float, float]
+    decisao: str
+
+def determinar_volume_horario_critico(periodos_60min: List[Dict]) -> Tuple[str, int]:
+    """
+    periodos_60min: [{"inicio":"07:00","fim":"08:00","total":119}, ...]
+    Seleciona o maior total (volume horário crítico). :contentReference[oaicite:8]{index=8}
+    """
+    if not periodos_60min:
+        raise ValueError("Informe ao menos um período de 60 min com total de pedestres.")
+    max_item = max(periodos_60min, key=lambda x: x["total"])
+    return f'{max_item["inicio"]}-{max_item["fim"]}', int(max_item["total"])
+
+def calcular_tme_S_e0(
+    tempos_espera_s: List[float],
+    N_populacao: int,
+    alpha: float = 0.05,
+) -> Tuple[float, float, float, Tuple[float, float]]:
+    """
+    Implementa:
+    - TME pontual: média (Eq. A2.1) :contentReference[oaicite:9]{index=9}
+    - IC: TME ± e0 (Eq. A2.2) :contentReference[oaicite:10]{index=10}
+    - e0: função de S, N, n, alpha via t de Student (Eq. A2.3) :contentReference[oaicite:11]{index=11}
+
+    Observação prática:
+    O PDF não mostra a fórmula completa da A2.3 no recorte textual, mas o cálculo é compatível com:
+      e0 = t * (S/sqrt(n)) * sqrt((N-n)/(N-1))   [correção de população finita]
+    """
+    if N_populacao <= 0:
+        raise ValueError("N (população) deve ser > 0.")
+    n = len(tempos_espera_s)
+    if n < 2:
+        raise ValueError("A amostra precisa ter pelo menos 2 observações.")
+
+    tme = sum(tempos_espera_s) / n
+    soma2 = sum((x - tme) ** 2 for x in tempos_espera_s)
+    S = math.sqrt(soma2 / (n - 1))
+
+    gl = n - 1
+    tcrit = t_critico(gl, alpha=alpha)
+
+    # correção finita
+    n_eff = min(n, N_populacao)
+    if N_populacao == 1:
+        fpc = 0.0
+    else:
+        fpc = math.sqrt((N_populacao - n_eff) / (N_populacao - 1))
+
+    SE = (S / math.sqrt(n)) * fpc
+    e0 = tcrit * SE
+
+    ic = (tme - e0, tme + e0)
+    return tme, S, e0, ic
+
+def avaliar_semaforo_pedestres(
+    periodos_60min: List[Dict],
+    tempos_espera_s: List[float],
+    alpha: float = 0.05,
+    pver_critico: float = CRITICO_PVER,
+) -> ResultadoSemaforoPedestres:
+    """
+    PVerPontual = TME * N (Eq. A2.7) :contentReference[oaicite:12]{index=12}
+    PVerIC = PVer ± (e0 * N) (Eq. A2.8) :contentReference[oaicite:13]{index=13}
+    Decisão comparando com 4.750: :contentReference[oaicite:14]{index=14}
+      - LI > 4750 => justifica
+      - LS < 4750 => não justifica
+      - caso contrário => inconclusivo
+    """
+    periodo, N = determinar_volume_horario_critico(periodos_60min)
+    tme, S, e0, tme_ic = calcular_tme_S_e0(tempos_espera_s, N_populacao=N, alpha=alpha)
+
+    pver = tme * N
+    LI = pver - (e0 * N)
+    LS = pver + (e0 * N)
+
+    if LI > pver_critico:
+        decisao = "JUSTIFICA implantar semáforo de pedestres (LI > 4750)"
+    elif LS < pver_critico:
+        decisao = "NÃO justifica implantar semáforo (LS < 4750)"
+    else:
+        decisao = "INCONCLUSIVO (LI ≤ 4750 ≤ LS) — requer análises complementares"
+
+    return ResultadoSemaforoPedestres(
+        periodo_critico=periodo,
+        N=N,
+        n_amostra=len(tempos_espera_s),
+        tme=tme,
+        desvio_padrao=S,
+        erro_e0=e0,
+        tme_ic=tme_ic,
+        pver=pver,
+        pver_ic=(LI, LS),
+        decisao=decisao,
+    )
+
+if __name__ == "__main__":
+    # Exemplo do PDF (volume crítico 119 no período 07:00–08:00). :contentReference[oaicite:15]{index=15}
+    periodos = [
+        {"inicio": "07:00", "fim": "08:00", "total": 119},
+        {"inicio": "07:15", "fim": "08:15", "total": 90},
+        {"inicio": "07:30", "fim": "08:30", "total": 91},
+        {"inicio": "07:45", "fim": "08:45", "total": 86},
+    ]
+
+    # Cole aqui seus tempos de espera (segundos).
+    # No PDF, o exemplo usa 75 observações e média 47,1s e desvio 27,2s. :contentReference[oaicite:16]{index=16}
+    tempos = [23, 8, 81, 18, 12, 97, 68, 9, 34, 18, 31, 77, 85, 64, 17,
+              44, 13, 31, 27, 55, 23, 64, 76]  # (lista curta só pra demonstrar)
+
+    r = avaliar_semaforo_pedestres(periodos, tempos, alpha=0.05)
+
+    print("=== RESULTADO ===")
+    print(f"Período crítico: {r.periodo_critico} | N={r.N} ped/h")
+    print(f"n={r.n_amostra} | TME={r.tme:.2f}s | S={r.desvio_padrao:.2f}s")
+    print(f"e0={r.erro_e0:.2f}s | IC TME=[{r.tme_ic[0]:.2f}; {r.tme_ic[1]:.2f}]")
+    print(f"PVer={r.pver:.0f} | IC PVer=[{r.pver_ic[0]:.0f}; {r.pver_ic[1]:.0f}] (crit=4750)")
+    print("Decisão:", r.decisao)
