@@ -92,10 +92,10 @@ class ResultadoSemaforoPedestres:
     tipo_travessia: str
     periodo_critico: str
 
-    # Valor informado manualmente.
+    # Uma única demanda horária informada pelo usuário.
     demanda_horaria: int
 
-    # Quantidade de tempos medidos no Excel.
+    # Quantidade de tempos medidos no grupo.
     n_amostra: int
 
     tme: float
@@ -120,16 +120,17 @@ def t_critico(
 ) -> float:
     """
     Retorna o valor crítico bilateral da distribuição t de Student.
-
-    Para graus de liberdade maiores que 30, utiliza aproximação normal.
     """
-
-    tabela = T_TABELA.get(alpha, T_TABELA[0.05])
 
     if graus_liberdade <= 0:
         raise ValueError(
             "Os graus de liberdade devem ser maiores que zero."
         )
+
+    tabela = T_TABELA.get(
+        alpha,
+        T_TABELA[0.05],
+    )
 
     if graus_liberdade > 30:
         return tabela["inf"]
@@ -140,26 +141,29 @@ def t_critico(
 def calcular_estatisticas_amostra(
     tempos_espera: List[float],
     alpha: float = 0.05,
-) -> Tuple[float, float, float, Tuple[float, float]]:
+) -> Tuple[
+    float,
+    float,
+    float,
+    Tuple[float, float],
+]:
     """
-    Calcula as estatísticas utilizando somente a amostra de tempos.
+    Calcula as estatísticas somente com a amostra de tempos.
 
-    A demanda horária não participa do cálculo da média,
-    do desvio-padrão ou do intervalo de confiança do TME.
+    A demanda horária não é utilizada nesta função.
 
     Retorna:
     - tempo médio de espera;
     - desvio-padrão amostral;
     - margem de erro;
-    - intervalo de confiança do tempo médio.
+    - intervalo de confiança do TME.
     """
 
     n = len(tempos_espera)
 
     if n < 2:
         raise ValueError(
-            "São necessárias pelo menos duas observações de tempo "
-            "para calcular o intervalo de confiança."
+            "São necessárias pelo menos duas observações de tempo."
         )
 
     if any(pd.isna(tempo) for tempo in tempos_espera):
@@ -172,8 +176,10 @@ def calcular_estatisticas_amostra(
             "Os tempos de espera não podem ser negativos."
         )
 
+    # Tempo médio de espera.
     tme = sum(tempos_espera) / n
 
+    # Desvio-padrão amostral.
     soma_quadrados = sum(
         (tempo - tme) ** 2
         for tempo in tempos_espera
@@ -194,7 +200,11 @@ def calcular_estatisticas_amostra(
 
     erro_e0 = valor_t * erro_padrao
 
-    limite_inferior = max(0.0, tme - erro_e0)
+    limite_inferior = max(
+        0.0,
+        tme - erro_e0,
+    )
+
     limite_superior = tme + erro_e0
 
     return (
@@ -216,15 +226,12 @@ def avaliar_grupo(
     alpha: float,
 ) -> ResultadoSemaforoPedestres:
     """
-    Avalia um grupo de travessias.
+    Avalia um grupo de tempos.
 
-    A demanda horária é informada pelo usuário e utilizada no PVer.
+    A média e o intervalo de confiança são calculados pela amostra.
 
-    A amostra de tempos é utilizada somente para calcular:
-    - TME;
-    - desvio-padrão;
-    - margem de erro;
-    - intervalo de confiança do TME.
+    A única demanda horária informada pelo usuário é utilizada
+    para calcular o PVer de cada grupo.
     """
 
     if demanda_horaria <= 0:
@@ -232,12 +239,17 @@ def avaliar_grupo(
             "A demanda horária deve ser maior que zero."
         )
 
-    tme, desvio, erro, tme_ic = calcular_estatisticas_amostra(
+    (
+        tme,
+        desvio_padrao,
+        erro_e0,
+        tme_ic,
+    ) = calcular_estatisticas_amostra(
         tempos_espera=tempos_amostra,
         alpha=alpha,
     )
 
-    # O valor da demanda horária é aplicado somente nesta etapa.
+    # A mesma demanda horária é utilizada para cada grupo.
     pver = demanda_horaria * tme
 
     pver_limite_inferior = (
@@ -252,8 +264,8 @@ def avaliar_grupo(
         status = "justifica"
 
         decisao = (
-            "JUSTIFICA implantar semáforo para pedestres, pois o "
-            "produto entre a demanda horária e o limite inferior "
+            "JUSTIFICA implantar semáforo para pedestres, pois "
+            "o produto entre a demanda horária e o limite inferior "
             f"do IC do TME é {pver_limite_inferior:.0f}, superior "
             f"ao valor crítico de {CRITICO_PVER:.0f}."
         )
@@ -283,8 +295,8 @@ def avaliar_grupo(
         demanda_horaria=demanda_horaria,
         n_amostra=len(tempos_amostra),
         tme=tme,
-        desvio_padrao=desvio,
-        erro_e0=erro,
+        desvio_padrao=desvio_padrao,
+        erro_e0=erro_e0,
         tme_ic=tme_ic,
         pver=pver,
         pver_ic=(
@@ -312,20 +324,19 @@ def processar_excel_travessias(
     List[float],
 ]:
     """
-    Classifica os registros do Excel.
+    Classifica os pedestres conforme os tempos preenchidos.
 
     Regras:
     - crescente e decrescente preenchidos:
       travessia completa;
-    - somente crescente preenchido:
+    - somente crescente:
       meia travessia crescente;
-    - somente decrescente preenchido:
+    - somente decrescente:
       meia travessia decrescente;
     - ambos vazios:
       sem tempo medido.
 
-    Para a travessia completa, o tempo de análise é a soma:
-    tempo crescente + tempo decrescente.
+    Para a travessia completa, soma os dois tempos.
     """
 
     colunas_escolhidas = [
@@ -340,7 +351,9 @@ def processar_excel_travessias(
             "sentido crescente e sentido decrescente."
         )
 
-    dados = df[colunas_escolhidas].copy()
+    dados = df[
+        colunas_escolhidas
+    ].copy()
 
     dados = dados.rename(
         columns={
@@ -350,9 +363,14 @@ def processar_excel_travessias(
         }
     )
 
-    # Mantém os valores originais para identificar entradas inválidas.
-    original_crescente = dados["tempo_crescente"].copy()
-    original_decrescente = dados["tempo_decrescente"].copy()
+    # Guarda os dados originais para detectar texto inválido.
+    original_crescente = (
+        dados["tempo_crescente"].copy()
+    )
+
+    original_decrescente = (
+        dados["tempo_decrescente"].copy()
+    )
 
     dados["tempo_crescente"] = pd.to_numeric(
         dados["tempo_crescente"],
@@ -364,6 +382,7 @@ def processar_excel_travessias(
         errors="coerce",
     )
 
+    # Verifica valores preenchidos que não puderam ser convertidos.
     invalido_crescente = (
         original_crescente.notna()
         & dados["tempo_crescente"].isna()
@@ -382,7 +401,9 @@ def processar_excel_travessias(
     if registros_invalidos.any():
         linhas = [
             str(indice + 2)
-            for indice in dados.index[registros_invalidos]
+            for indice in dados.index[
+                registros_invalidos
+            ]
         ]
 
         raise ValueError(
@@ -391,6 +412,7 @@ def processar_excel_travessias(
             + "."
         )
 
+    # Verifica tempos negativos.
     registros_negativos = (
         (dados["tempo_crescente"] < 0).fillna(False)
         |
@@ -400,7 +422,9 @@ def processar_excel_travessias(
     if registros_negativos.any():
         linhas = [
             str(indice + 2)
-            for indice in dados.index[registros_negativos]
+            for indice in dados.index[
+                registros_negativos
+            ]
         ]
 
         raise ValueError(
@@ -456,7 +480,8 @@ def processar_excel_travessias(
 
     dados["tempo_total_analise"] = float("nan")
 
-    # Travessia completa: soma das duas esperas.
+    # Travessia completa:
+    # soma crescente + decrescente.
     dados.loc[
         condicao_completa,
         "tempo_total_analise",
@@ -539,16 +564,16 @@ def selecionar_resultado_principal(
     criterio: str,
 ) -> Optional[ResultadoSemaforoPedestres]:
     """
-    Seleciona o grupo principal sem misturar os grupos.
+    Seleciona o resultado que será destacado.
     """
 
     if not resultados:
         return None
 
-    if criterio == "Maior demanda horária":
+    if criterio == "Maior tempo médio de espera":
         return max(
             resultados,
-            key=lambda resultado: resultado.demanda_horaria,
+            key=lambda resultado: resultado.tme,
         )
 
     if criterio == "Maior PVer médio":
@@ -568,13 +593,13 @@ def exibir_resultado(
     principal: bool = False,
 ) -> None:
     """
-    Exibe o resultado de um grupo.
+    Exibe os resultados estatísticos de um grupo.
     """
 
     titulo = resultado.tipo_travessia
 
     if principal:
-        titulo += " — resultado principal"
+        titulo += " — grupo crítico"
 
     with st.container(border=True):
         st.subheader(titulo)
@@ -582,21 +607,16 @@ def exibir_resultado(
         coluna1, coluna2, coluna3 = st.columns(3)
 
         coluna1.metric(
-            "Demanda horária informada",
+            "Demanda horária utilizada",
             f"{resultado.demanda_horaria} ped/h",
             help=(
-                "Valor informado pelo usuário. Essa é a demanda "
-                "utilizada no cálculo do PVer."
+                "Único valor de demanda informado pelo usuário."
             ),
         )
 
         coluna2.metric(
-            "Amostra de tempos",
+            "Amostra do grupo",
             f"{resultado.n_amostra} observações",
-            help=(
-                "Quantidade de pedestres com tempo de espera "
-                "medido no arquivo Excel."
-            ),
         )
 
         coluna3.metric(
@@ -607,7 +627,7 @@ def exibir_resultado(
         coluna4, coluna5, coluna6 = st.columns(3)
 
         coluna4.metric(
-            "Desvio-padrão amostral",
+            "Desvio-padrão",
             f"{resultado.desvio_padrao:.2f} s",
         )
 
@@ -630,8 +650,7 @@ def exibir_resultado(
             "PVer médio",
             f"{resultado.pver:.0f}",
             help=(
-                "Demanda horária informada × tempo médio "
-                "de espera da amostra."
+                "Demanda horária × tempo médio do grupo."
             ),
         )
 
@@ -639,8 +658,7 @@ def exibir_resultado(
             "PVer pelo limite inferior",
             f"{resultado.pver_ic[0]:.0f}",
             help=(
-                "Demanda horária informada × limite inferior "
-                "do intervalo de confiança do TME."
+                "Demanda horária × limite inferior do IC do TME."
             ),
         )
 
@@ -650,19 +668,25 @@ def exibir_resultado(
         )
 
         st.caption(
-            "Intervalo de confiança do PVer: "
+            "Intervalo do PVer: "
             f"[{resultado.pver_ic[0]:.0f}; "
             f"{resultado.pver_ic[1]:.0f}]"
         )
 
         if resultado.status == "justifica":
-            st.success(resultado.decisao)
+            st.success(
+                resultado.decisao
+            )
 
         elif resultado.status == "nao_justifica":
-            st.error(resultado.decisao)
+            st.error(
+                resultado.decisao
+            )
 
         else:
-            st.warning(resultado.decisao)
+            st.warning(
+                resultado.decisao
+            )
 
 
 def gerar_excel_resultados(
@@ -670,10 +694,7 @@ def gerar_excel_resultados(
     resultados: List[ResultadoSemaforoPedestres],
 ) -> bytes:
     """
-    Gera arquivo Excel com:
-    - dados classificados;
-    - resultados estatísticos;
-    - separação entre demanda horária e amostra.
+    Gera um Excel com os dados classificados e os resultados.
     """
 
     resumo = pd.DataFrame(
@@ -681,14 +702,12 @@ def gerar_excel_resultados(
             {
                 "tipo_travessia": resultado.tipo_travessia,
                 "periodo_critico": resultado.periodo_critico,
-                "demanda_horaria_informada_ped_h": (
+                "demanda_horaria_utilizada_ped_h": (
                     resultado.demanda_horaria
                 ),
-                "tamanho_amostra_tempos_n": resultado.n_amostra,
+                "tamanho_amostra_n": resultado.n_amostra,
                 "tempo_medio_espera_s": resultado.tme,
-                "desvio_padrao_amostral_s": (
-                    resultado.desvio_padrao
-                ),
+                "desvio_padrao_s": resultado.desvio_padrao,
                 "margem_erro_s": resultado.erro_e0,
                 "tme_limite_inferior_s": resultado.tme_ic[0],
                 "tme_limite_superior_s": resultado.tme_ic[1],
@@ -741,15 +760,13 @@ st.title(
 
 st.markdown(
     """
-    O aplicativo trata separadamente:
+    O aplicativo utiliza:
 
-    - **demanda horária:** valor total informado manualmente e utilizado
-      no cálculo do critério;
-    - **amostra de tempos:** registros do Excel utilizados para calcular
-      o tempo médio e seu intervalo de confiança.
+    - **uma única demanda horária de pedestres**, informada manualmente;
+    - **uma amostra de tempos de espera**, importada do Excel.
 
-    A quantidade de tempos medidos **não é utilizada automaticamente como
-    demanda horária**.
+    A demanda horária informada será utilizada para calcular o PVer
+    de cada tipo de travessia identificado na amostra.
     """
 )
 
@@ -781,101 +798,58 @@ st.sidebar.markdown(
     """
     **Critério positivo**
 
-    Demanda horária informada × limite inferior do IC do TME
-    deve ser superior a 4.750.
+    Demanda horária informada × limite inferior do intervalo
+    de confiança do TME deve ser superior a 4.750.
     """
 )
 
 
 # ============================================================
-# 1. IDENTIFICAÇÃO
+# 1. IDENTIFICAÇÃO E DEMANDA
 # ============================================================
 
-st.header("1. Identificação da análise")
+st.header("1. Identificação e demanda horária")
 
-periodo_input = st.text_input(
-    "Período crítico:",
-    value="07:00–08:00",
-)
+coluna_periodo, coluna_demanda = st.columns(2)
 
+with coluna_periodo:
+    periodo_input = st.text_input(
+        "Período crítico:",
+        value="07:00–08:00",
+    )
 
-# ============================================================
-# 2. DEMANDA HORÁRIA
-# ============================================================
-
-st.header("2. Demanda horária de pedestres")
+with coluna_demanda:
+    demanda_horaria = st.number_input(
+        "Demanda horária de pedestres:",
+        min_value=1,
+        value=119,
+        step=1,
+        help=(
+            "Total de pedestres observados no período crítico. "
+            "Este único valor será utilizado no cálculo do PVer."
+        ),
+    )
 
 st.info(
+    f"""
+    A demanda utilizada nos cálculos será de
+    **{demanda_horaria} pedestres por hora**.
+
+    A quantidade de tempos registrados no Excel será utilizada
+    somente como tamanho da amostra.
     """
-    Informe a demanda horária contada para cada grupo. Esses valores
-    serão utilizados diretamente no cálculo do PVer.
-
-    As demandas não serão obtidas a partir da quantidade de tempos
-    medidos no Excel.
-    """
-)
-
-coluna_demanda1, coluna_demanda2, coluna_demanda3 = st.columns(3)
-
-with coluna_demanda1:
-    demanda_completas = st.number_input(
-        "Demanda horária — travessias completas:",
-        min_value=0,
-        value=0,
-        step=1,
-        help=(
-            "Total de pedestres por hora que realiza as duas etapas "
-            "da travessia."
-        ),
-    )
-
-with coluna_demanda2:
-    demanda_meia_crescente = st.number_input(
-        "Demanda horária — meia travessia crescente:",
-        min_value=0,
-        value=0,
-        step=1,
-        help=(
-            "Total de pedestres por hora que realiza somente "
-            "a travessia no sentido crescente."
-        ),
-    )
-
-with coluna_demanda3:
-    demanda_meia_decrescente = st.number_input(
-        "Demanda horária — meia travessia decrescente:",
-        min_value=0,
-        value=0,
-        step=1,
-        help=(
-            "Total de pedestres por hora que realiza somente "
-            "a travessia no sentido decrescente."
-        ),
-    )
-
-demanda_horaria_total = (
-    demanda_completas
-    + demanda_meia_crescente
-    + demanda_meia_decrescente
-)
-
-st.metric(
-    "Demanda horária total informada",
-    f"{demanda_horaria_total} ped/h",
 )
 
 
 # ============================================================
-# 3. AMOSTRA DE TEMPOS
+# 2. AMOSTRA DOS TEMPOS
 # ============================================================
 
-st.header("3. Amostra dos tempos de espera")
+st.header("2. Amostra dos tempos de espera")
 
 st.markdown(
     """
-    O Excel deve conter uma linha por pedestre cujo tempo foi medido.
-
-    Estrutura sugerida:
+    Estrutura sugerida do arquivo:
 
     | pedestre | sentido_crescente | sentido_decrescente |
     |---|---:|---:|
@@ -884,15 +858,17 @@ st.markdown(
     | 3 | | 25 |
     | 4 | 22 | 28 |
 
-    - duas colunas preenchidas: travessia completa;
+    Classificação:
+
+    - dois sentidos preenchidos: travessia completa;
     - somente crescente: meia travessia crescente;
     - somente decrescente: meia travessia decrescente;
-    - duas colunas vazias: sem tempo medido.
+    - dois sentidos vazios: registro sem tempo medido.
     """
 )
 
 arquivo_excel = st.file_uploader(
-    "Selecione o arquivo Excel com a amostra de tempos:",
+    "Selecione o arquivo Excel com os tempos:",
     type=["xlsx", "xls"],
 )
 
@@ -904,7 +880,9 @@ tempos_meia_decrescente: List[float] = []
 
 if arquivo_excel is not None:
     try:
-        df_excel = pd.read_excel(arquivo_excel)
+        df_excel = pd.read_excel(
+            arquivo_excel
+        )
 
         if df_excel.empty:
             st.warning(
@@ -925,7 +903,9 @@ if arquivo_excel is not None:
                 hide_index=True,
             )
 
-            colunas_disponiveis = df_excel.columns.tolist()
+            colunas_disponiveis = (
+                df_excel.columns.tolist()
+            )
 
             coluna1, coluna2, coluna3 = st.columns(3)
 
@@ -938,7 +918,9 @@ if arquivo_excel is not None:
 
             with coluna2:
                 indice_crescente = (
-                    1 if len(colunas_disponiveis) > 1 else 0
+                    1
+                    if len(colunas_disponiveis) > 1
+                    else 0
                 )
 
                 coluna_crescente = st.selectbox(
@@ -949,7 +931,9 @@ if arquivo_excel is not None:
 
             with coluna3:
                 indice_decrescente = (
-                    2 if len(colunas_disponiveis) > 2 else 0
+                    2
+                    if len(colunas_disponiveis) > 2
+                    else 0
                 )
 
                 coluna_decrescente = st.selectbox(
@@ -998,20 +982,22 @@ if arquivo_excel is not None:
                 .sum()
             )
 
-            metrica1, metrica2, metrica3, metrica4 = st.columns(4)
+            metrica1, metrica2, metrica3, metrica4 = (
+                st.columns(4)
+            )
 
             metrica1.metric(
-                "Amostra — completas",
+                "Travessias completas",
                 quantidade_completas,
             )
 
             metrica2.metric(
-                "Amostra — meia crescente",
+                "Meias — crescente",
                 quantidade_meia_crescente,
             )
 
             metrica3.metric(
-                "Amostra — meia decrescente",
+                "Meias — decrescente",
                 quantidade_meia_decrescente,
             )
 
@@ -1020,19 +1006,19 @@ if arquivo_excel is not None:
                 quantidade_sem_tempo,
             )
 
-            resumo_demanda_amostra = pd.DataFrame(
+            resumo_amostra = pd.DataFrame(
                 {
                     "Grupo": [
                         "Travessia completa",
                         "Meia travessia — crescente",
                         "Meia travessia — decrescente",
                     ],
-                    "Demanda horária informada (N)": [
-                        demanda_completas,
-                        demanda_meia_crescente,
-                        demanda_meia_decrescente,
+                    "Demanda horária utilizada": [
+                        demanda_horaria,
+                        demanda_horaria,
+                        demanda_horaria,
                     ],
-                    "Amostra de tempos (n)": [
+                    "Tempos medidos na amostra": [
                         quantidade_completas,
                         quantidade_meia_crescente,
                         quantidade_meia_decrescente,
@@ -1040,10 +1026,12 @@ if arquivo_excel is not None:
                 }
             )
 
-            st.subheader("Separação entre demanda e amostra")
+            st.subheader(
+                "Demanda e amostras utilizadas"
+            )
 
             st.dataframe(
-                resumo_demanda_amostra,
+                resumo_amostra,
                 use_container_width=True,
                 hide_index=True,
             )
@@ -1055,34 +1043,37 @@ if arquivo_excel is not None:
 
 
 # ============================================================
-# 4. CRITÉRIO PARA RESULTADO PRINCIPAL
+# 3. CRITÉRIO PARA O GRUPO CRÍTICO
 # ============================================================
 
 if dados_classificados is not None:
-    st.header("4. Critério para a conclusão principal")
+    st.header("3. Critério para destacar o grupo crítico")
 
     criterio_final = st.radio(
         "Selecione o critério:",
         options=[
-            "Maior demanda horária",
             "Maior limite inferior do PVer",
+            "Maior tempo médio de espera",
             "Maior PVer médio",
         ],
         horizontal=True,
     )
 
     st.caption(
-        "Os grupos são calculados separadamente. O critério acima "
-        "serve apenas para indicar qual resultado será destacado."
+        """
+        Os grupos serão avaliados separadamente. Como a demanda
+        horária é a mesma, o grupo com maior TME também apresentará
+        o maior PVer médio.
+        """
     )
 
 
 # ============================================================
-# 5. CÁLCULO
+# 4. CÁLCULO
 # ============================================================
 
 if dados_classificados is not None:
-    st.header("5. Cálculo dos resultados")
+    st.header("4. Cálculo dos resultados")
 
     calcular = st.button(
         "Calcular resultados",
@@ -1091,37 +1082,30 @@ if dados_classificados is not None:
     )
 
     if calcular:
-        resultados: List[ResultadoSemaforoPedestres] = []
+        resultados: List[
+            ResultadoSemaforoPedestres
+        ] = []
+
         avisos: List[str] = []
 
         grupos = [
             {
                 "nome": "Travessia completa",
-                "demanda": demanda_completas,
                 "tempos": tempos_completos,
             },
             {
                 "nome": "Meia travessia — crescente",
-                "demanda": demanda_meia_crescente,
                 "tempos": tempos_meia_crescente,
             },
             {
                 "nome": "Meia travessia — decrescente",
-                "demanda": demanda_meia_decrescente,
                 "tempos": tempos_meia_decrescente,
             },
         ]
 
         for grupo in grupos:
             nome = grupo["nome"]
-            demanda = grupo["demanda"]
             tempos = grupo["tempos"]
-
-            if demanda <= 0:
-                avisos.append(
-                    f"{nome}: demanda horária não informada ou igual a zero."
-                )
-                continue
 
             if len(tempos) < 2:
                 avisos.append(
@@ -1134,12 +1118,14 @@ if dados_classificados is not None:
                 resultado = avaliar_grupo(
                     tipo_travessia=nome,
                     periodo=periodo_input,
-                    demanda_horaria=demanda,
+                    demanda_horaria=demanda_horaria,
                     tempos_amostra=tempos,
                     alpha=alpha_selecionado,
                 )
 
-                resultados.append(resultado)
+                resultados.append(
+                    resultado
+                )
 
             except ValueError as erro:
                 avisos.append(
@@ -1152,56 +1138,73 @@ if dados_classificados is not None:
                 expanded=True,
             ):
                 for aviso in avisos:
-                    st.warning(aviso)
+                    st.warning(
+                        aviso
+                    )
 
         if not resultados:
             st.error(
-                "Nenhum grupo possui simultaneamente uma demanda horária "
-                "maior que zero e pelo menos duas observações de tempo."
+                "Nenhum grupo possui pelo menos duas "
+                "observações válidas de tempo."
             )
 
         else:
-            resultado_principal = selecionar_resultado_principal(
-                resultados=resultados,
-                criterio=criterio_final,
+            resultado_principal = (
+                selecionar_resultado_principal(
+                    resultados=resultados,
+                    criterio=criterio_final,
+                )
             )
 
             st.divider()
-            st.header("📊 Resultados")
+            st.header("📊 Resultados da análise")
 
             for resultado in resultados:
                 exibir_resultado(
                     resultado=resultado,
                     principal=(
-                        resultado is resultado_principal
+                        resultado
+                        is resultado_principal
                     ),
                 )
 
             st.divider()
             st.header("Conclusão principal")
 
-            if criterio_final == "Maior demanda horária":
+            if (
+                criterio_final
+                == "Maior limite inferior do PVer"
+            ):
                 st.write(
-                    "O grupo principal foi selecionado por possuir "
-                    "a maior demanda horária informada."
+                    "O grupo crítico foi selecionado pelo maior "
+                    "produto entre a demanda horária e o limite "
+                    "inferior do IC do tempo médio."
                 )
 
-            elif criterio_final == "Maior PVer médio":
+            elif (
+                criterio_final
+                == "Maior tempo médio de espera"
+            ):
                 st.write(
-                    "O grupo principal foi selecionado por possuir "
-                    "o maior PVer médio."
+                    "O grupo crítico foi selecionado pelo maior "
+                    "tempo médio de espera."
                 )
 
             else:
                 st.write(
-                    "O grupo principal foi selecionado por possuir "
-                    "o maior limite inferior do PVer."
+                    "O grupo crítico foi selecionado pelo maior "
+                    "PVer médio."
                 )
 
             if resultado_principal is not None:
                 st.markdown(
-                    f"**Grupo principal:** "
+                    f"**Grupo crítico:** "
                     f"{resultado_principal.tipo_travessia}"
+                )
+
+                st.markdown(
+                    f"**Demanda horária utilizada:** "
+                    f"{demanda_horaria} ped/h"
                 )
 
                 if resultado_principal.status == "justifica":
@@ -1209,7 +1212,10 @@ if dados_classificados is not None:
                         resultado_principal.decisao
                     )
 
-                elif resultado_principal.status == "nao_justifica":
+                elif (
+                    resultado_principal.status
+                    == "nao_justifica"
+                ):
                     st.error(
                         resultado_principal.decisao
                     )
@@ -1219,15 +1225,21 @@ if dados_classificados is not None:
                         resultado_principal.decisao
                     )
 
-            arquivo_resultado = gerar_excel_resultados(
-                dados_classificados=dados_classificados,
-                resultados=resultados,
+            arquivo_resultado = (
+                gerar_excel_resultados(
+                    dados_classificados=(
+                        dados_classificados
+                    ),
+                    resultados=resultados,
+                )
             )
 
             st.download_button(
                 label="Baixar resultados em Excel",
                 data=arquivo_resultado,
-                file_name="resultado_travessias_pedestres.xlsx",
+                file_name=(
+                    "resultado_travessias_pedestres.xlsx"
+                ),
                 mime=(
                     "application/vnd.openxmlformats-officedocument."
                     "spreadsheetml.sheet"
@@ -1245,39 +1257,47 @@ st.divider()
 with st.expander("Nota metodológica"):
     st.markdown(
         """
-        A demanda horária e a amostra de tempos são tratadas como
-        informações diferentes.
+        A demanda horária e a amostra dos tempos de espera são
+        informações distintas.
 
         **Demanda horária**
 
-        É a quantidade total de pedestres observada ou estimada no período
-        crítico para determinado tipo de travessia. Esse valor é informado
-        manualmente e utilizado diretamente no cálculo do PVer.
+        É o total de pedestres observado no período crítico. O aplicativo
+        possui somente um campo de demanda horária. Esse valor é utilizado
+        para calcular o PVer de cada grupo de tempos.
 
-        **Amostra de tempos**
+        **Amostra dos tempos**
 
-        É formada somente pelos pedestres cujo tempo de espera foi medido.
-        A amostra é utilizada para calcular o tempo médio, o desvio-padrão,
-        a margem de erro e o intervalo de confiança.
+        É formada pelos pedestres cujo tempo de espera foi efetivamente
+        medido. A quantidade de tempos registrados não substitui a demanda
+        horária informada.
 
-        Por exemplo, um grupo pode apresentar:
+        **Travessia completa**
 
-        - demanda horária: 120 pedestres por hora;
-        - amostra de tempos: 25 observações;
-        - tempo médio estimado a partir das 25 observações.
+        Quando os tempos crescente e decrescente estão preenchidos para o
+        mesmo pedestre, o aplicativo soma os dois valores.
 
-        Nesse caso, o PVer será calculado utilizando a demanda de
-        120 pedestres por hora, e não as 25 observações.
+        Exemplo:
 
-        Para as travessias completas, o tempo de análise corresponde à soma
-        das duas esperas registradas para o mesmo pedestre.
+        - crescente: 20 segundos;
+        - decrescente: 30 segundos;
+        - tempo total: 50 segundos.
 
-        As meias travessias são analisadas separadamente por sentido.
+        **Meias travessias**
 
-        O critério positivo utiliza:
+        Quando somente uma das colunas está preenchida, o tempo é
+        classificado como meia travessia e analisado separadamente.
 
-        **demanda horária informada × limite inferior do intervalo de
-        confiança do tempo médio de espera > 4.750.**
+        Para cada grupo, o aplicativo calcula:
+
+        - tempo médio de espera da amostra;
+        - intervalo de confiança do tempo médio;
+        - PVer médio;
+        - limite inferior e superior do PVer.
+
+        A decisão positiva utiliza o produto entre a demanda horária
+        informada e o limite inferior do intervalo de confiança do tempo
+        médio de espera.
         """
     )
 
